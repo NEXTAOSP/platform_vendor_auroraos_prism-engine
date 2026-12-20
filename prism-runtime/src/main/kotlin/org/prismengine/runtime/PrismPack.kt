@@ -115,6 +115,24 @@ class PrismPack private constructor(
         )
     }
 
+    /**
+     * Attaches or replaces a validated `system/<docName>.json` document and ensures the
+     * corresponding `system.<docName>.v1` capability is declared on the manifest.
+     */
+    fun withSystemDoc(docName: String, document: JsonObject): PrismPack {
+        require(docName in SYSTEM_DOCUMENTS) { "Unknown system document: $docName" }
+        val capability = "system.$docName.v1"
+        require(capability in SystemCapabilities.ALL) { "Unknown system capability: $capability" }
+        return compile(
+            manifest.copy(capabilities = manifest.capabilities + capability),
+            documents,
+            properties,
+            resources,
+            appOverrides,
+            systemDocs = systemDocs + (docName to document),
+        )
+    }
+
     fun withComponentFrom(component: ThemeComponent, donor: PrismPack): PrismPack {
         val docKey = component.document
         val mergedDocs = documents.toMutableMap().apply {
