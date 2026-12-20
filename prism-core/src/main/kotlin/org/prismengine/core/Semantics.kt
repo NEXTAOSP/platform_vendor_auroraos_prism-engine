@@ -20,6 +20,7 @@ data class NodeLabel(
     val title: String,
     val subtitle: String? = null,
     val icon: String? = null,
+    val sharedKey: String? = null,
 )
 
 @Stable
