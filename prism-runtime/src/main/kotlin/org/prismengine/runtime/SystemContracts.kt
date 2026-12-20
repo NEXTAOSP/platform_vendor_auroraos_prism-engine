@@ -170,8 +170,8 @@ data class SystemGlassSpec(
     val chromatic: Float = 0.12f,
     /** Backdrop saturation boost inside the lens, 0.5..2.0. */
     val saturation: Float = 1.40f,
-    /** Directional light azimuth angle in degrees, 0..360 (45 = top-left specular). */
-    val lightAngleDeg: Float = 45f,
+    /** Directional light azimuth angle in degrees, 0..360 (235 = top-left specular in screen coordinates). */
+    val lightAngleDeg: Float = 235f,
     /** Corner radius of glass containers in dp. */
     val cornerRadiusDp: Float = 28f,
     /** Optional `#RRGGBB` or `#AARRGGBB` tint mixed over the refracted backdrop. */
@@ -1023,6 +1023,21 @@ internal fun compileSystemTheme(
             require(spec.renderEngine.blurRadiusDp.isFinite() && spec.renderEngine.blurRadiusDp in 0f..64f) {
                 "qs_panel.renderEngine.blurRadiusDp out of range"
             }
+            require(spec.renderEngine.refractionHeightDp.isFinite() && spec.renderEngine.refractionHeightDp in 0f..64f) {
+                "qs_panel.renderEngine.refractionHeightDp out of range"
+            }
+            require(spec.renderEngine.refractionAmountDp.isFinite() && spec.renderEngine.refractionAmountDp in 0f..128f) {
+                "qs_panel.renderEngine.refractionAmountDp out of range"
+            }
+            require(spec.renderEngine.directionalLight.isFinite() && spec.renderEngine.directionalLight in 0f..1f) {
+                "qs_panel.renderEngine.directionalLight out of range"
+            }
+            require(spec.renderEngine.saturation.isFinite() && spec.renderEngine.saturation in 0.5f..2.5f) {
+                "qs_panel.renderEngine.saturation out of range"
+            }
+            require(spec.renderEngine.tintAlpha.isFinite() && spec.renderEngine.tintAlpha in 0f..1f) {
+                "qs_panel.renderEngine.tintAlpha out of range"
+            }
             listOfNotNull(
                 spec.renderEngine.regionGlassShader,
                 spec.renderEngine.cardSurfaceShader,
@@ -1084,7 +1099,7 @@ private val CURVE_PRESETS = setOf(
     "stock", "linear", "a10_exaggerated", "a11_exaggerated",
     "a11_aggressive", "a10_overview_overshoot", "snappy", "bouncy",
 )
-private val DOCK_EDGE_MODES = setOf("auto", "bottom", "right")
+private val DOCK_EDGE_MODES = setOf("auto", "bottom", "right", "left", "top")
 private val SPLASH_BG_MODES = setOf("dominant", "solid", "custom")
 
 private fun validateMotionCurve(curve: MotionCurveSpec, label: String) {
