@@ -235,6 +235,96 @@ private fun applyBackdropViaReflection(view: View, effect: RenderEffect?): Boole
         true
     }.getOrDefault(false)
 
+private class PrismGlassBackdropView(context: Context) : View(context) {
+    private var optics: PrismUiGlassOptics? = null
+    private var cornerRadiusDp: Dp? = null
+    private var onUnsupported: (() -> Unit)? = null
+    private var cachedShader: RuntimeShader? = null
+    private var shaderFailed = false
+
+    init {
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                val density = v.resources.displayMetrics.density
+                val explicitRadiusPx = cornerRadiusDp?.value?.times(density) ?: -1f
+                val maxR = min(v.width, v.height) / 2f
+                val r = if (explicitRadiusPx >= 0f) min(explicitRadiusPx, maxR) else maxR
+                outline.setRoundRect(0, 0, v.width, v.height, r.coerceAtLeast(0f))
+            }
+        }
+    }
+
+    fun updateParams(opt: PrismUiGlassOptics, cornerRadius: Dp?, unsupportedCallback: () -> Unit) {
+        val changed = optics != opt || cornerRadiusDp != cornerRadius
+        optics = opt
+        cornerRadiusDp = cornerRadius
+        onUnsupported = unsupportedCallback
+        if (width > 0 && height > 0 && (changed || cachedShader == null)) {
+            refresh()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) refresh()
+    }
+
+    private fun refresh() {
+        val opt = optics ?: return
+        if (shaderFailed) return
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val density = resources.displayMetrics.density
+        val explicitRadiusPx = cornerRadiusDp?.value?.times(density) ?: -1f
+        val minDim = min(w, h)
+        val maxR = minDim / 2f
+        val r = if (explicitRadiusPx >= 0f) min(explicitRadiusPx, maxR) else maxR
+        val shader = cachedShader ?: runCatching { RuntimeShader(KYANT_COMPOSE_SHADER) }
+            .onSuccess { cachedShader = it }
+            .onFailure {
+                shaderFailed = true
+                onUnsupported?.invoke()
+            }
+            .getOrNull() ?: return
+        val angleRad = Math.toRadians(opt.lightAngleDeg.toDouble())
+        val isHl = opt.isHyperLight
+        val activeTint = if (isHl) (opt.innerTint ?: opt.tint) else opt.tint
+        val tintA = if (activeTint == null) 0.08f else (AndroidColor.alpha(activeTint) / 255f).coerceIn(0f, 0.45f)
+        val tintR = if (activeTint == null) 1f else AndroidColor.red(activeTint) / 255f
+        val tintG = if (activeTint == null) 1f else AndroidColor.green(activeTint) / 255f
+        val tintB = if (activeTint == null) 1f else AndroidColor.blue(activeTint) / 255f
+        val maxRefractH = (minDim * 0.45f).coerceAtLeast(1f)
+        val minRefractH = min(6f * density, maxRefractH)
+        val refractH = (opt.refractionHeightDp * density).coerceIn(minRefractH, maxRefractH)
+        shader.setFloatUniform("geometry", w, h, r.coerceAtLeast(0f), refractH)
+        shader.setFloatUniform(
+            "optics",
+            -(28f * density * opt.refraction).coerceIn(0f, 40f * density),
+            opt.depthEffect,
+            if (isHl) 1f else 0f,
+            opt.chromatic.coerceIn(0f, 0.35f),
+        )
+        shader.setFloatUniform("lightSat", cos(angleRad).toFloat(), sin(angleRad).toFloat(), opt.saturation, opt.brightness)
+        shader.setFloatUniform("tintColor", tintR, tintG, tintB, tintA)
+        shader.setFloatUniform("hlCore", opt.softGlow, opt.reflection, opt.directionalLight, opt.burn)
+        shader.setFloatUniform("hlBorder", opt.edgeHighlight, opt.borderThicknessDp * density, if (opt.dynamicBorder) 1f else 0f, tintA)
+        var effect = RenderEffect.createRuntimeShaderEffect(shader, "content")
+        val blurPx = (opt.blurRadiusDp * density).coerceIn(0f, 96f)
+        if (blurPx > 0.5f) {
+            effect = RenderEffect.createChainEffect(
+                effect,
+                RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP),
+            )
+        }
+        if (!applyBackdropViaReflection(this, effect)) {
+            onUnsupported?.invoke()
+        }
+        invalidateOutline()
+    }
+}
+
 /**
  * Renders a Kyant0 liquid-glass container behind Compose content when `system.glass.v1` enables
  * `prismUi`, falling back cleanly to a solid MD3E surface when disabled or unsupported.
@@ -291,81 +381,9 @@ internal fun PrismGlassCapsuleSurface(
     Box(modifier = modifier) {
         AndroidView(
             modifier = Modifier.matchParentSize(),
-            factory = { ctx ->
-                View(ctx).apply {
-                    clipToOutline = true
-                }
-            },
+            factory = { ctx -> PrismGlassBackdropView(ctx) },
             update = { view ->
-                val opt = optics!!
-                val density = view.resources.displayMetrics.density
-                val explicitRadiusPx = cornerRadiusDp?.value?.times(density) ?: -1f
-                view.outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(v: View, outline: Outline) {
-                        val r = if (explicitRadiusPx >= 0f) {
-                            min(explicitRadiusPx, min(v.width, v.height) / 2f)
-                        } else {
-                            min(v.width, v.height) / 2f
-                        }
-                        outline.setRoundRect(0, 0, v.width, v.height, r)
-                    }
-                }
-                fun refresh() {
-                    val w = view.width.toFloat()
-                    val h = view.height.toFloat()
-                    if (w <= 0f || h <= 0f) return
-                    val r = if (explicitRadiusPx >= 0f) min(explicitRadiusPx, min(w, h) / 2f) else min(w, h) / 2f
-                    val minDim = min(w, h)
-                    val shader = RuntimeShader(KYANT_COMPOSE_SHADER)
-                    val angleRad = Math.toRadians(opt.lightAngleDeg.toDouble())
-                    val isHl = opt.isHyperLight
-                    val activeTint = if (isHl) (opt.innerTint ?: opt.tint) else opt.tint
-                    val tintA = if (activeTint == null) 0.08f else (AndroidColor.alpha(activeTint) / 255f).coerceIn(0f, 0.45f)
-                    val tintR = if (activeTint == null) 1f else AndroidColor.red(activeTint) / 255f
-                    val tintG = if (activeTint == null) 1f else AndroidColor.green(activeTint) / 255f
-                    val tintB = if (activeTint == null) 1f else AndroidColor.blue(activeTint) / 255f
-                    shader.setFloatUniform(
-                        "geometry",
-                        w,
-                        h,
-                        r,
-                        (opt.refractionHeightDp * density).coerceIn(6f * density, minDim * 0.45f),
-                    )
-                    shader.setFloatUniform(
-                        "optics",
-                        -(28f * density * opt.refraction).coerceIn(0f, 40f * density),
-                        opt.depthEffect,
-                        if (isHl) 1f else 0f,
-                        opt.chromatic.coerceIn(0f, 0.35f),
-                    )
-                    shader.setFloatUniform("lightSat", cos(angleRad).toFloat(), sin(angleRad).toFloat(), opt.saturation, opt.brightness)
-                    shader.setFloatUniform("tintColor", tintR, tintG, tintB, tintA)
-                    shader.setFloatUniform("hlCore", opt.softGlow, opt.reflection, opt.directionalLight, opt.burn)
-                    shader.setFloatUniform("hlBorder", opt.edgeHighlight, opt.borderThicknessDp * density, if (opt.dynamicBorder) 1f else 0f, tintA)
-                    var effect = RenderEffect.createRuntimeShaderEffect(shader, "content")
-                    val blurPx = (opt.blurRadiusDp * density).coerceIn(0f, 96f)
-                    if (blurPx > 0.5f) {
-                        effect = RenderEffect.createChainEffect(
-                            effect,
-                            RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP),
-                        )
-                    }
-                    if (!applyBackdropViaReflection(view, effect)) {
-                        supported = false
-                    }
-                    view.invalidateOutline()
-                }
-                (view.tag as? View.OnLayoutChangeListener)?.let { old ->
-                    view.removeOnLayoutChangeListener(old)
-                }
-                val listener = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-                    if (l != oldL || t != oldT || r != oldR || b != oldB) {
-                        refresh()
-                    }
-                }
-                view.tag = listener
-                view.addOnLayoutChangeListener(listener)
-                if (view.width > 0 && view.height > 0) refresh()
+                view.updateParams(optics!!, cornerRadiusDp) { supported = false }
             },
         )
         content()
