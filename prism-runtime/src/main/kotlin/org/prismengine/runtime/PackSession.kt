@@ -45,7 +45,11 @@ class PackSession(directory: File) {
 }
 
 /** Watches commit events only. A replacement or removal is visible as one complete generation. */
-class PackSubscription(private val session: PackSession, private val onChanged: () -> Unit) : AutoCloseable {
+class PackSubscription(
+    private val session: PackSession,
+    emitInitial: Boolean = true,
+    private val onChanged: () -> Unit,
+) : AutoCloseable {
     private val file = session.activeFile
     private val observer = object : FileObserver(
         file.parentFile!!.apply { mkdirs() },
@@ -58,7 +62,7 @@ class PackSubscription(private val session: PackSession, private val onChanged: 
 
     init {
         observer.startWatching()
-        onChanged()
+        if (emitInitial) onChanged()
     }
 
     override fun close() = observer.stopWatching()

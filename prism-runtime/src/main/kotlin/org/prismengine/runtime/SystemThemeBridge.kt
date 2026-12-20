@@ -83,7 +83,7 @@ class SystemThemeObserver(
     val snapshot: StateFlow<PackSnapshot> = mutableSnapshot.asStateFlow()
 
     private val subscription = runCatching {
-        PackSubscription(session) { refresh() }
+        PackSubscription(session, emitInitial = false) { refresh() }
     }.getOrNull()
 
     private val receiver = object : BroadcastReceiver() {

@@ -56,10 +56,10 @@ internal fun Modifier.prismAgslEffect(
     } ?: return this
     val shader = remember(source) { PrismAgslCache.compile(source) } ?: return this
 
-    val hasResolution = remember(source) { "resolution" in source }
-    val hasCorner = remember(source) { "corner" in source }
-    val hasPress = remember(source) { "press" in source }
-    val hasAccent = remember(source) { "accentColor" in source }
+    val hasResolution = remember(source) { UNIFORM_RESOLUTION.containsMatchIn(source) }
+    val hasCorner = remember(source) { UNIFORM_CORNER.containsMatchIn(source) }
+    val hasPress = remember(source) { UNIFORM_PRESS.containsMatchIn(source) }
+    val hasAccent = remember(source) { UNIFORM_ACCENT.containsMatchIn(source) }
     val density = LocalDensity.current
     val cornerPx = with(density) { cornerDp.coerceAtLeast(0f).dp.toPx() }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -68,17 +68,17 @@ internal fun Modifier.prismAgslEffect(
         .onSizeChanged { size = it }
         .graphicsLayer {
             if (size.width <= 0 || size.height <= 0) return@graphicsLayer
-            runCatching {
-                if (hasResolution) {
-                    shader.setFloatUniform("resolution", size.width.toFloat(), size.height.toFloat())
-                }
-                if (hasCorner) {
-                    shader.setFloatUniform("corner", cornerPx)
-                }
-                if (hasPress) {
-                    shader.setFloatUniform("press", press)
-                }
-                if (hasAccent && accentColor != Color.Unspecified) {
+            if (hasResolution) {
+                runCatching { shader.setFloatUniform("resolution", size.width.toFloat(), size.height.toFloat()) }
+            }
+            if (hasCorner) {
+                runCatching { shader.setFloatUniform("corner", cornerPx) }
+            }
+            if (hasPress) {
+                runCatching { shader.setFloatUniform("press", press) }
+            }
+            if (hasAccent && accentColor != Color.Unspecified) {
+                runCatching {
                     shader.setFloatUniform(
                         "accentColor",
                         accentColor.red,
@@ -87,7 +87,14 @@ internal fun Modifier.prismAgslEffect(
                         accentColor.alpha,
                     )
                 }
+            }
+            runCatching {
                 renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
             }
         }
 }
+
+private val UNIFORM_RESOLUTION = Regex("""\buniform\s+\w+\s+resolution\b""")
+private val UNIFORM_CORNER = Regex("""\buniform\s+\w+\s+corner\b""")
+private val UNIFORM_PRESS = Regex("""\buniform\s+\w+\s+press\b""")
+private val UNIFORM_ACCENT = Regex("""\buniform\s+\w+\s+accentColor\b""")
