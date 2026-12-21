@@ -248,14 +248,13 @@ private fun StandardShell(
     }
     LaunchedEffect(selected, count) {
         val target = selected.coerceIn(0, (count - 1).coerceAtLeast(0))
-        if (target != lastObservedIndex) {
-            val fromSection = sections.getOrNull(lastObservedIndex)
-            val toSection = sections.getOrNull(target)
-            val dir = if (target >= lastObservedIndex) 1 else -1
-            lastObservedIndex = target
-            if (fromSection != null && toSection != null) {
-                choreographer?.beginTransition(scope, fromSection.id, toSection.id, dir)
-            }
+        val shouldChoreograph = target != lastObservedIndex && pager.settledPage != target
+        val fromSection = sections.getOrNull(lastObservedIndex)
+        val toSection = sections.getOrNull(target)
+        val dir = if (target >= lastObservedIndex) 1 else -1
+        lastObservedIndex = target
+        if (shouldChoreograph && fromSection != null && toSection != null) {
+            choreographer?.beginTransition(scope, fromSection.id, toSection.id, dir)
         }
         if (pager.currentPage != target) {
             pager.animateScrollToPage(target)
@@ -606,13 +605,11 @@ private fun PanoramaShell(
             else -> relative
         }
         val target = selected.coerceIn(0, (count - 1).coerceAtLeast(0))
-        if (target != lastObservedIndex) {
-            val fromSection = sections.getOrNull(lastObservedIndex)
-            val toSection = sections.getOrNull(target)
-            lastObservedIndex = target
-            if (fromSection != null && toSection != null) {
-                choreographer?.beginTransition(scope, fromSection.id, toSection.id, if (offset >= 0) 1 else -1)
-            }
+        val fromSection = sections.getOrNull(lastObservedIndex)
+        val toSection = sections.getOrNull(target)
+        lastObservedIndex = target
+        if (offset != 0 && fromSection != null && toSection != null) {
+            choreographer?.beginTransition(scope, fromSection.id, toSection.id, if (offset >= 0) 1 else -1)
         }
         if (offset != 0) pager.animateScrollToPage(page + offset)
     }
