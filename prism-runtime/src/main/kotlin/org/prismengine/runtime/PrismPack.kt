@@ -9,10 +9,10 @@ import org.prismengine.core.choreography.ChoreographyRecipe
 
 internal val PackJson = Json { prettyPrint = true }
 internal val CAPABILITIES = setOf("archetype.layout.v1", "motion.vm.v1", "editor.properties.v1") + SystemCapabilities.ALL
-internal val APP_OVERRIDE_DOCUMENTS = EDITABLE_DOCUMENTS + "choreography"
 private val PACK_ID = Regex("[a-z][a-z0-9-]{0,63}")
 internal val PACKAGE_NAME = Regex("[a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*)+")
 private val SYSTEM_ICON_RESOURCE = Regex("resources/[0-9a-f]{64}\\.(png|webp)")
+private val APP_OVERRIDE_DOCUMENTS = EDITABLE_DOCUMENTS + "choreography"
 
 enum class ThemeComponent(val document: String) {
     Layout("archetype"),
@@ -39,13 +39,15 @@ class PrismPack private constructor(
     private val compiledOverrides: Map<String, ResolvedPackSlice>,
     internal val systemDocs: Map<String, JsonObject> = emptyMap(),
     val systemTheme: PrismSystemTheme = PrismSystemTheme(),
-    val choreography: ChoreographyRecipe = ChoreographyPresets.FluidMorph,
     /** Non-fatal problems found while compiling the system theme (e.g. reserved capabilities). */
     val warnings: List<String> = emptyList(),
 ) {
     private val propertyIndex = properties.associateBy { it.id }
     val resourceNames: Set<String> get() = resources.keys.toSet()
     val overriddenPackages: Set<String> get() = compiledOverrides.keys.toSet()
+    val choreography: ChoreographyRecipe
+        get() = systemTheme.choreography ?: ChoreographyPresets.FluidMorph
+
     fun resource(name: String): ByteArray? = resources[name]?.copyOf()
 
     /**
@@ -238,8 +240,7 @@ class PrismPack private constructor(
             val globalAppearance = appearance(documents)
             require(systemDocs.keys.all { it in SYSTEM_DOCUMENTS }) { "Unknown system document" }
             val systemTheme = compileSystemTheme(systemDocs, manifest.capabilities, resources)
-            val globalChoreography = systemTheme.choreography?.let { compileChoreography(it, resources) }
-                ?: ChoreographyPresets.FluidMorph
+            val globalChoreography = systemTheme.choreography ?: ChoreographyPresets.FluidMorph
             val compiledOverrides = appOverrides.mapValues { (pkg, overrides) ->
                 require(PACKAGE_NAME.matches(pkg)) { "Invalid app override package name: $pkg" }
                 require(overrides.isNotEmpty() && overrides.keys.all { it in APP_OVERRIDE_DOCUMENTS }) {
@@ -252,7 +253,7 @@ class PrismPack private constructor(
                         PackJson.decodeStrict<TokensContract>(it).compile().also(::verifyFontResources)
                     } ?: globalAppearance,
                     choreography = overrides["choreography"]?.let {
-                        compileChoreography(PackJson.decodeStrict<SystemChoreographySpec>(it), resources)
+                        PackJson.decodeStrict<ChoreographyContract>(it).compile(resources)
                     } ?: globalChoreography,
                 )
             }
@@ -260,7 +261,7 @@ class PrismPack private constructor(
             return PrismPack(
                 manifest, documents, properties, resources,
                 globalLayout, globalMotion, globalAppearance,
-                appOverrides, compiledOverrides, systemDocs, systemTheme, globalChoreography, warnings,
+                appOverrides, compiledOverrides, systemDocs, systemTheme, warnings,
             )
         }
     }

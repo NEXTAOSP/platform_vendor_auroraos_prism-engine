@@ -46,12 +46,12 @@ class ProgrammableArchetype(
         }
         val resourceLoader = remember(pack) { { name: String -> pack.resource(name) } }
         PrismRecipeSurface(
-            shell,
-            recipe,
-            slice.appearance,
-            modifier,
-            effects,
-            resourceLoader,
+            shell = shell,
+            recipe = recipe,
+            appearance = slice.appearance,
+            modifier = modifier,
+            effects = effects,
+            resourceLoader = resourceLoader,
             choreography = slice.choreography,
         )
     }

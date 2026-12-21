@@ -16,44 +16,38 @@ import org.prismengine.core.choreography.MorphMode
 import org.prismengine.core.choreography.SpringTuning
 import org.prismengine.core.choreography.UnmatchedMotionSpec
 
-/**
- * Serializable `.prism` contract compiled from `system/choreography.json` (capability
- * `system.choreography.v1`) or `apps/<packageName>/choreography.json`.
- *
- * Authors may pick a built-in [preset] (`fluid_morph`, `crisp_projection`, `liquid_breath`,
- * `off`, or `custom`) and sparsely override springs, rules, budget, and `MotionVm` expressions.
- */
-@Serializable
-data class SystemChoreographySpec(
-    val version: Int = 1,
-    val preset: String = ChoreographyPresets.ID_FLUID_MORPH,
-    val parameters: Map<String, Float> = emptyMap(),
-    val budget: ChoreographyBudgetSpec? = null,
-    val springs: Map<String, SpringTuningSpec>? = null,
-    val rules: List<ChoreographyRuleSpec>? = null,
-    val enterUnmatched: UnmatchedMotionContractSpec? = null,
-    val exitAboveTrigger: UnmatchedMotionContractSpec? = null,
-    val exitBelowTrigger: UnmatchedMotionContractSpec? = null,
+private val CHOREOGRAPHY_ID = Regex("[a-z][a-z0-9_-]{0,47}")
+private val CHOREOGRAPHY_SHADER = Regex("[a-z0-9_-]{1,48}")
+private val CHOREOGRAPHY_PARAM_NAME = Regex("[a-zA-Z_][a-zA-Z_0-9]*")
+private val CHOREOGRAPHY_PRESETS = setOf(
+    ChoreographyPresets.ID_FLUID_MORPH,
+    ChoreographyPresets.ID_CRISP_PROJECTION,
+    ChoreographyPresets.ID_LIQUID_BREATH,
+    ChoreographyPresets.ID_OFF,
+    "custom",
 )
 
-@Serializable
-data class ChoreographyBudgetSpec(
-    val enabled: Boolean = true,
-    val maxTrackedElements: Int = 20,
-    val maxMorphPairs: Int = 10,
-    val captureTimeoutMs: Long = 16L,
-    val enableAgslTransitionFx: Boolean = true,
-    val respectAnimatorDurationScale: Boolean = true,
-)
+private val choreographyWorkspaces: ThreadLocal<MotionWorkspace> =
+    ThreadLocal.withInitial { MotionWorkspace() }
 
 @Serializable
-data class SpringTuningSpec(
+data class ChoreographySpringContract(
     val dampingRatio: Float = 0.86f,
     val responseSec: Float = 0.42f,
-)
+) {
+    fun compile(name: String): SpringTuning {
+        require(dampingRatio.isFinite() && dampingRatio in 0.35f..1.35f) {
+            "choreography spring '$name' dampingRatio out of range (0.35..1.35)"
+        }
+        require(responseSec.isFinite() && responseSec in 0.10f..1.25f) {
+            "choreography spring '$name' responseSec out of range (0.10..1.25)"
+        }
+        return SpringTuning(dampingRatio = dampingRatio, responseSec = responseSec)
+    }
+}
 
 @Serializable
-data class ChoreographyPredicateSpec(
+data class ChoreographyPredicateContract(
     val roles: List<String> = emptyList(),
     val requireTrigger: Boolean = false,
     val requireWithinTrigger: Boolean = false,
@@ -61,41 +55,116 @@ data class ChoreographyPredicateSpec(
     val requireHasIcon: Boolean = false,
     val requireHasTitle: Boolean = false,
     val idPrefix: String? = null,
-)
+) {
+    fun compile(ruleId: String): ChoreographyPredicate {
+        require(roles.size <= 16) { "choreography rule '$ruleId' has too many roles" }
+        val parsedRoles = roles.map { parseChoreographyRole(it, ruleId) }.toSet()
+        idPrefix?.let {
+            require(it.length in 1..64) { "choreography rule '$ruleId' idPrefix length invalid" }
+        }
+        return ChoreographyPredicate(
+            roles = parsedRoles,
+            requireTrigger = requireTrigger,
+            requireWithinTrigger = requireWithinTrigger,
+            requireHasSharedKey = requireHasSharedKey,
+            requireHasIcon = requireHasIcon,
+            requireHasTitle = requireHasTitle,
+            idPrefix = idPrefix,
+        )
+    }
+}
 
 @Serializable
-data class ChoreographyRelationSpec(
+data class ChoreographyRelationContract(
     val sameSharedKey: Boolean = false,
     val sameId: Boolean = false,
     val sameIcon: Boolean = false,
     val sameTitle: Boolean = false,
     val sameRole: Boolean = false,
-)
+) {
+    fun compile(): ChoreographyRelation = ChoreographyRelation(
+        sameSharedKey = sameSharedKey,
+        sameId = sameId,
+        sameIcon = sameIcon,
+        sameTitle = sameTitle,
+        sameRole = sameRole,
+    )
+}
 
 @Serializable
-data class ChoreographyActionSpec(
-    val mode: String = "layoutProjection",
+data class ChoreographyActionContract(
+    val mode: String = "layout_projection",
     val spring: String = "hero",
-    val path: String = "arcAuto",
+    val path: String = "arc_auto",
     val arcCurvature: Float = 0.16f,
     val morphCorner: Boolean = true,
     val morphSurface: Boolean = true,
     val scaleContentCompensated: Boolean = true,
     val shader: String? = null,
-)
+) {
+    fun compile(
+        ruleId: String,
+        springs: Map<String, SpringTuning>,
+        resources: Map<String, ByteArray>,
+    ): ChoreographyAction {
+        val parsedMode = parseMorphMode(mode, ruleId)
+        val parsedPath = parseChoreographyPath(path, ruleId)
+        require(spring in springs) {
+            "choreography rule '$ruleId' references unknown spring '$spring'"
+        }
+        require(arcCurvature.isFinite() && arcCurvature in 0f..0.45f) {
+            "choreography rule '$ruleId' arcCurvature out of range (0..0.45)"
+        }
+        shader?.let { s ->
+            require(CHOREOGRAPHY_SHADER.matches(s)) {
+                "choreography rule '$ruleId' invalid shader name: $s"
+            }
+            val resourcePath = "shaders/$s.agsl"
+            require(resourcePath in resources) {
+                "choreography rule '$ruleId' missing referenced shader: $resourcePath"
+            }
+        }
+        return ChoreographyAction(
+            mode = parsedMode,
+            springName = spring,
+            path = parsedPath,
+            arcCurvature = arcCurvature,
+            morphCorner = morphCorner,
+            morphSurface = morphSurface,
+            scaleContentCompensated = scaleContentCompensated,
+            shaderName = shader,
+        )
+    }
+}
 
 @Serializable
-data class ChoreographyRuleSpec(
+data class ChoreographyRuleContract(
     val id: String,
     val priority: Int = 50,
-    val from: ChoreographyPredicateSpec = ChoreographyPredicateSpec(),
-    val to: ChoreographyPredicateSpec = ChoreographyPredicateSpec(),
-    val relation: ChoreographyRelationSpec = ChoreographyRelationSpec(),
-    val action: ChoreographyActionSpec = ChoreographyActionSpec(),
-)
+    val from: ChoreographyPredicateContract = ChoreographyPredicateContract(),
+    val to: ChoreographyPredicateContract = ChoreographyPredicateContract(),
+    val relation: ChoreographyRelationContract = ChoreographyRelationContract(),
+    val action: ChoreographyActionContract = ChoreographyActionContract(),
+) {
+    fun compile(
+        springs: Map<String, SpringTuning>,
+        resources: Map<String, ByteArray>,
+    ): ChoreographyRule {
+        require(CHOREOGRAPHY_ID.matches(id)) { "Invalid choreography rule id: $id" }
+        require(priority in 0..1000) { "choreography rule '$id' priority out of range (0..1000)" }
+        return ChoreographyRule(
+            id = id,
+            priority = priority,
+            from = from.compile(id),
+            to = to.compile(id),
+            relation = relation.compile(),
+            action = action.compile(id, springs, resources),
+        )
+    }
+}
 
 @Serializable
-data class UnmatchedMotionContractSpec(
+data class UnmatchedMotionContract(
     val spring: String = "cascade",
     val translateXDp: Float = 0f,
     val translateYDp: Float = 28f,
@@ -108,241 +177,213 @@ data class UnmatchedMotionContractSpec(
     val translateYExpr: String? = null,
     val delayMsExpr: String? = null,
     val scaleExpr: String? = null,
-)
+) {
+    fun compile(
+        label: String,
+        springs: Map<String, SpringTuning>,
+        parameters: Map<String, Float>,
+    ): UnmatchedMotionSpec {
+        require(spring in springs) { "choreography.$label references unknown spring '$spring'" }
+        require(translateXDp.isFinite() && translateXDp in -360f..360f) {
+            "choreography.$label.translateXDp out of range"
+        }
+        require(translateYDp.isFinite() && translateYDp in -420f..420f) {
+            "choreography.$label.translateYDp out of range"
+        }
+        require(staggerStepDp.isFinite() && staggerStepDp in -80f..80f) {
+            "choreography.$label.staggerStepDp out of range"
+        }
+        require(scaleEdge.isFinite() && scaleEdge in 0.65f..1.25f) {
+            "choreography.$label.scaleEdge out of range"
+        }
+        require(alphaEdge.isFinite() && alphaEdge in 0f..1f) {
+            "choreography.$label.alphaEdge out of range"
+        }
+        require(delayMsPerRank.isFinite() && delayMsPerRank in 0f..80f) {
+            "choreography.$label.delayMsPerRank out of range"
+        }
+        require(maxDelayMs.isFinite() && maxDelayMs in 0f..320f) {
+            "choreography.$label.maxDelayMs out of range"
+        }
 
-private val CHOREOGRAPHY_PRESETS = setOf(
-    ChoreographyPresets.ID_FLUID_MORPH,
-    ChoreographyPresets.ID_CRISP_PROJECTION,
-    ChoreographyPresets.ID_LIQUID_BREATH,
-    ChoreographyPresets.ID_OFF,
-    "custom",
-)
-private val CHOREOGRAPHY_ID = Regex("[a-zA-Z0-9_-]{1,48}")
-private val SPRING_KEY = Regex("[a-zA-Z_][a-zA-Z0-9_-]{0,31}")
-private val PARAM_KEY = Regex("[a-zA-Z_][a-zA-Z_0-9]*")
-private val CHOREOGRAPHY_SHADER_NAME = Regex("[a-z0-9_-]{1,48}")
+        val txProg = translateXExpr?.let { compileChoreographyExpr(it, parameters) }
+        val tyProg = translateYExpr?.let { compileChoreographyExpr(it, parameters) }
+        val delayProg = delayMsExpr?.let { compileChoreographyExpr(it, parameters) }
+        val scaleProg = scaleExpr?.let { compileChoreographyExpr(it, parameters) }
+
+        return UnmatchedMotionSpec(
+            springName = spring,
+            translateXDp = translateXDp,
+            translateYDp = translateYDp,
+            staggerStepDp = staggerStepDp,
+            scaleEdge = scaleEdge,
+            alphaEdge = alphaEdge,
+            delayMsPerRank = delayMsPerRank,
+            maxDelayMs = maxDelayMs,
+            translateXExpr = txProg,
+            translateYExpr = tyProg,
+            delayMsExpr = delayProg,
+            scaleExpr = scaleProg,
+        )
+    }
+}
+
+@Serializable
+data class ChoreographyBudgetContract(
+    val enabled: Boolean = true,
+    val maxTrackedElements: Int = 20,
+    val maxMorphPairs: Int = 10,
+    val captureTimeoutMs: Long = 16L,
+    val enableAgslTransitionFx: Boolean = true,
+    val respectAnimatorDurationScale: Boolean = true,
+) {
+    fun compile(): ChoreographyBudget {
+        require(maxTrackedElements in 4..64) { "choreography.budget.maxTrackedElements out of range (4..64)" }
+        require(maxMorphPairs in 0..32) { "choreography.budget.maxMorphPairs out of range (0..32)" }
+        require(captureTimeoutMs in 4L..64L) { "choreography.budget.captureTimeoutMs out of range (4..64)" }
+        return ChoreographyBudget(
+            enabled = enabled,
+            maxTrackedElements = maxTrackedElements,
+            maxMorphPairs = maxMorphPairs,
+            captureTimeoutMs = captureTimeoutMs,
+            enableAgslTransitionFx = enableAgslTransitionFx,
+            respectAnimatorDurationScale = respectAnimatorDurationScale,
+        )
+    }
+}
 
 /**
- * Validates [spec] strictly against safety/performance bounds and compiles optional `MotionVm`
- * expressions into a runtime [ChoreographyRecipe].
+ * Declarative, programmable choreography contract compiled from `system/choreography.json`
+ * or `apps/<packageName>/choreography.json` inside a `.prism` archive.
+ *
+ * Authors may start from a built-in [preset] (`fluid_morph`, `crisp_projection`, `liquid_breath`,
+ * `off`, or `custom`), override specific [springs] or [budget], append extra matching rules via
+ * [appendRules], or replace the entire [rules] pipeline and attach MotionVm expressions to
+ * unmatched element exits/entrances.
  */
-fun compileChoreography(
-    spec: SystemChoreographySpec,
-    resources: Map<String, ByteArray>? = null,
-): ChoreographyRecipe {
-    require(spec.version == 1) { "Unsupported choreography version: ${spec.version}" }
-    val presetKey = spec.preset.trim().lowercase()
-    require(presetKey in CHOREOGRAPHY_PRESETS) { "Unknown choreography preset: ${spec.preset}" }
-
-    require(spec.parameters.size <= 32) { "Too many choreography parameters (max 32)" }
-    spec.parameters.forEach { (key, value) ->
-        require(PARAM_KEY.matches(key) && MotionInput.entries.none { it.symbol == key }) {
-            "Invalid choreography parameter name: $key"
+@Serializable
+data class ChoreographyContract(
+    val version: Int = 1,
+    val preset: String = ChoreographyPresets.ID_FLUID_MORPH,
+    val parameters: Map<String, Float> = emptyMap(),
+    val budget: ChoreographyBudgetContract? = null,
+    val springs: Map<String, ChoreographySpringContract> = emptyMap(),
+    val rules: List<ChoreographyRuleContract>? = null,
+    val appendRules: List<ChoreographyRuleContract> = emptyList(),
+    val enterUnmatched: UnmatchedMotionContract? = null,
+    val exitAboveTrigger: UnmatchedMotionContract? = null,
+    val exitBelowTrigger: UnmatchedMotionContract? = null,
+) {
+    fun compile(resources: Map<String, ByteArray> = emptyMap()): ChoreographyRecipe {
+        require(version == 1) { "Unsupported choreography contract version: $version" }
+        val normalizedPreset = preset.trim().lowercase()
+        require(normalizedPreset in CHOREOGRAPHY_PRESETS) {
+            "Unknown choreography preset: $preset"
         }
-        require(value.isFinite() && value in -100_000f..100_000f) {
-            "Choreography parameter out of range: $key"
+        require(parameters.size <= 32) { "Too many choreography parameters (max 32)" }
+        for ((k, v) in parameters) {
+            require(CHOREOGRAPHY_PARAM_NAME.matches(k) && MotionInput.entries.none { it.symbol == k }) {
+                "Invalid choreography parameter name: $k"
+            }
+            require(v.isFinite() && v in -100_000f..100_000f) {
+                "choreography parameter '$k' out of range"
+            }
         }
-    }
 
-    val base = if (presetKey == "custom") ChoreographyPresets.FluidMorph else ChoreographyPresets.byId(presetKey)
+        val base = ChoreographyPresets.byId(normalizedPreset)
+        require(springs.size <= 16) { "Too many choreography springs (max 16)" }
+        val compiledSprings = LinkedHashMap(base.springs)
+        for ((name, spec) in springs) {
+            require(CHOREOGRAPHY_ID.matches(name)) { "Invalid choreography spring name: $name" }
+            compiledSprings[name] = spec.compile(name)
+        }
 
-    val budget = spec.budget?.let { b ->
-        require(b.maxTrackedElements in 4..64) { "choreography.budget.maxTrackedElements out of range" }
-        require(b.maxMorphPairs in 0..32) { "choreography.budget.maxMorphPairs out of range" }
-        require(b.captureTimeoutMs in 4L..64L) { "choreography.budget.captureTimeoutMs out of range" }
-        ChoreographyBudget(
-            enabled = b.enabled,
-            maxTrackedElements = b.maxTrackedElements,
-            maxMorphPairs = b.maxMorphPairs,
-            captureTimeoutMs = b.captureTimeoutMs,
-            enableAgslTransitionFx = b.enableAgslTransitionFx,
-            respectAnimatorDurationScale = b.respectAnimatorDurationScale,
+        val compiledBudget = budget?.compile() ?: base.budget
+
+        val baseRules = if (rules != null) {
+            require(rules.size <= 32) { "Too many choreography rules (max 32)" }
+            rules.map { it.compile(compiledSprings, resources) }
+        } else {
+            base.rules
+        }
+        require(baseRules.size + appendRules.size <= 32) {
+            "Combined choreography rules exceed limit (max 32)"
+        }
+        val extraRules = appendRules.map { it.compile(compiledSprings, resources) }
+        val mergedRules = (baseRules + extraRules)
+        require(mergedRules.map { it.id }.distinct().size == mergedRules.size) {
+            "Duplicate choreography rule id"
+        }
+
+        return ChoreographyRecipe(
+            presetId = normalizedPreset,
+            budget = compiledBudget,
+            springs = compiledSprings,
+            rules = mergedRules,
+            enterUnmatched = enterUnmatched?.compile("enterUnmatched", compiledSprings, parameters)
+                ?: base.enterUnmatched,
+            exitAboveTrigger = exitAboveTrigger?.compile("exitAboveTrigger", compiledSprings, parameters)
+                ?: base.exitAboveTrigger,
+            exitBelowTrigger = exitBelowTrigger?.compile("exitBelowTrigger", compiledSprings, parameters)
+                ?: base.exitBelowTrigger,
         )
-    } ?: base.budget
-
-    val compiledSprings = spec.springs?.let { map ->
-        require(map.size <= 16) { "Too many choreography springs (max 16)" }
-        map.mapValues { (name, s) ->
-            require(SPRING_KEY.matches(name)) { "Invalid choreography spring key: $name" }
-            require(s.dampingRatio.isFinite() && s.dampingRatio in 0.35f..1.35f) {
-                "choreography.springs.$name.dampingRatio out of range"
-            }
-            require(s.responseSec.isFinite() && s.responseSec in 0.10f..1.25f) {
-                "choreography.springs.$name.responseSec out of range"
-            }
-            SpringTuning(dampingRatio = s.dampingRatio, responseSec = s.responseSec)
-        }
-    }.orEmpty()
-    val effectiveSprings = base.springs + compiledSprings
-
-    fun requireSpring(name: String, label: String): String {
-        require(name in effectiveSprings) { "$label references unknown spring: $name" }
-        return name
     }
-
-    val rules = spec.rules?.let { list ->
-        require(list.size <= 32) { "Too many choreography rules (max 32)" }
-        val seenIds = mutableSetOf<String>()
-        list.map { rule ->
-            require(CHOREOGRAPHY_ID.matches(rule.id)) { "Invalid choreography rule id: ${rule.id}" }
-            require(seenIds.add(rule.id)) { "Duplicate choreography rule id: ${rule.id}" }
-            require(rule.priority in 0..1000) { "choreography.rules.${rule.id}.priority out of range" }
-            val action = compileAction(rule.action, rule.id, resources, ::requireSpring)
-            ChoreographyRule(
-                id = rule.id,
-                priority = rule.priority,
-                from = compilePredicate(rule.from, "choreography.rules.${rule.id}.from"),
-                to = compilePredicate(rule.to, "choreography.rules.${rule.id}.to"),
-                relation = ChoreographyRelation(
-                    sameSharedKey = rule.relation.sameSharedKey,
-                    sameId = rule.relation.sameId,
-                    sameIcon = rule.relation.sameIcon,
-                    sameTitle = rule.relation.sameTitle,
-                    sameRole = rule.relation.sameRole,
-                ),
-                action = action,
-            )
-        }
-    } ?: base.rules
-
-    val enterUnmatched = spec.enterUnmatched?.let {
-        compileUnmatched(it, "choreography.enterUnmatched", spec.parameters, ::requireSpring)
-    } ?: base.enterUnmatched
-    val exitAbove = spec.exitAboveTrigger?.let {
-        compileUnmatched(it, "choreography.exitAboveTrigger", spec.parameters, ::requireSpring)
-    } ?: base.exitAboveTrigger
-    val exitBelow = spec.exitBelowTrigger?.let {
-        compileUnmatched(it, "choreography.exitBelowTrigger", spec.parameters, ::requireSpring)
-    } ?: base.exitBelowTrigger
-
-    return ChoreographyRecipe(
-        presetId = presetKey,
-        budget = budget,
-        springs = effectiveSprings,
-        rules = rules,
-        enterUnmatched = enterUnmatched,
-        exitAboveTrigger = exitAbove,
-        exitBelowTrigger = exitBelow,
-    )
-}
-
-private fun compilePredicate(spec: ChoreographyPredicateSpec, label: String): ChoreographyPredicate {
-    require(spec.roles.size <= ChoreographyRole.entries.size) { "$label has too many roles" }
-    val roles = spec.roles.map { raw ->
-        ChoreographyRole.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
-            ?: error("$label unknown role: $raw")
-    }.toSet()
-    spec.idPrefix?.let {
-        require(it.length <= 64) { "$label.idPrefix too long" }
-    }
-    return ChoreographyPredicate(
-        roles = roles,
-        requireTrigger = spec.requireTrigger,
-        requireWithinTrigger = spec.requireWithinTrigger,
-        requireHasSharedKey = spec.requireHasSharedKey,
-        requireHasIcon = spec.requireHasIcon,
-        requireHasTitle = spec.requireHasTitle,
-        idPrefix = spec.idPrefix?.takeIf { it.isNotBlank() },
-    )
-}
-
-private fun compileAction(
-    spec: ChoreographyActionSpec,
-    ruleId: String,
-    resources: Map<String, ByteArray>?,
-    requireSpring: (String, String) -> String,
-): ChoreographyAction {
-    val label = "choreography.rules.$ruleId.action"
-    val mode = parseMorphMode(spec.mode, label)
-    val path = parseChoreographyPath(spec.path, label)
-    require(spec.arcCurvature.isFinite() && spec.arcCurvature in 0f..0.45f) {
-        "$label.arcCurvature out of range"
-    }
-    val shader = spec.shader?.trim()?.takeIf { it.isNotEmpty() }
-    if (shader != null) {
-        require(CHOREOGRAPHY_SHADER_NAME.matches(shader)) { "$label.shader invalid name: $shader" }
-        if (resources != null) {
-            val pathKey = "shaders/$shader.agsl"
-            require(pathKey in resources) { "$label.shader missing pack resource: $pathKey" }
-        }
-    }
-    return ChoreographyAction(
-        mode = mode,
-        springName = requireSpring(spec.spring, label),
-        path = path,
-        arcCurvature = spec.arcCurvature,
-        morphCorner = spec.morphCorner,
-        morphSurface = spec.morphSurface,
-        scaleContentCompensated = spec.scaleContentCompensated,
-        shaderName = shader,
-    )
-}
-
-private fun compileUnmatched(
-    spec: UnmatchedMotionContractSpec,
-    label: String,
-    parameters: Map<String, Float>,
-    requireSpring: (String, String) -> String,
-): UnmatchedMotionSpec {
-    require(spec.translateXDp.isFinite() && spec.translateXDp in -360f..360f) { "$label.translateXDp out of range" }
-    require(spec.translateYDp.isFinite() && spec.translateYDp in -420f..420f) { "$label.translateYDp out of range" }
-    require(spec.staggerStepDp.isFinite() && spec.staggerStepDp in -120f..120f) { "$label.staggerStepDp out of range" }
-    require(spec.scaleEdge.isFinite() && spec.scaleEdge in 0.65f..1.25f) { "$label.scaleEdge out of range" }
-    require(spec.alphaEdge.isFinite() && spec.alphaEdge in 0f..1f) { "$label.alphaEdge out of range" }
-    require(spec.delayMsPerRank.isFinite() && spec.delayMsPerRank in 0f..120f) { "$label.delayMsPerRank out of range" }
-    require(spec.maxDelayMs.isFinite() && spec.maxDelayMs in 0f..320f) { "$label.maxDelayMs out of range" }
-    return UnmatchedMotionSpec(
-        springName = requireSpring(spec.spring, label),
-        translateXDp = spec.translateXDp,
-        translateYDp = spec.translateYDp,
-        staggerStepDp = spec.staggerStepDp,
-        scaleEdge = spec.scaleEdge,
-        alphaEdge = spec.alphaEdge,
-        delayMsPerRank = spec.delayMsPerRank,
-        maxDelayMs = spec.maxDelayMs,
-        translateXExpr = compileChoreographyExpr(spec.translateXExpr, parameters, "$label.translateXExpr"),
-        translateYExpr = compileChoreographyExpr(spec.translateYExpr, parameters, "$label.translateYExpr"),
-        delayMsExpr = compileChoreographyExpr(spec.delayMsExpr, parameters, "$label.delayMsExpr"),
-        scaleExpr = compileChoreographyExpr(spec.scaleExpr, parameters, "$label.scaleExpr"),
-    )
 }
 
 private fun compileChoreographyExpr(
-    raw: String?,
+    expression: String,
     parameters: Map<String, Float>,
-    label: String,
-): ((ChoreographyEvalContext) -> Float)? {
-    val expr = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    require(expr.length <= 512) { "$label expression too long (max 512)" }
-    val program = MotionProgram.compile(expr, parameters)
-    val workspaceLocal = ThreadLocal.withInitial { MotionWorkspace() }
+): (ChoreographyEvalContext) -> Float {
+    val program = MotionProgram.compile(expression, parameters)
     return { ctx ->
-        val ws = workspaceLocal.get()!!
-        ws[MotionInput.Time] = 0f
+        val ws = choreographyWorkspaces.get()!!
+        ws[MotionInput.Time] = ctx.distNorm
         ws[MotionInput.Index] = ctx.index.toFloat()
         ws[MotionInput.Count] = ctx.count.toFloat()
         ws[MotionInput.DistRank] = ctx.distRank.toFloat()
         ws[MotionInput.DistNorm] = ctx.distNorm
-        ws[MotionInput.Direction] = ctx.direction
-        val value = program.evaluate(ws)
-        if (value.isFinite()) value else 0f
+        ws[MotionInput.NavDir] = ctx.direction
+        program.evaluate(ws)
     }
 }
 
-private fun parseMorphMode(raw: String, label: String): MorphMode =
-    when (raw.trim().lowercase()) {
-        "layoutprojection", "layout_projection" -> MorphMode.LayoutProjection
-        "containermorph", "container_morph" -> MorphMode.ContainerMorph
-        "textmorph", "text_morph" -> MorphMode.TextMorph
-        "crossfade" -> MorphMode.Crossfade
-        else -> error("$label unknown morph mode: $raw")
+private fun parseChoreographyRole(raw: String, ruleId: String): ChoreographyRole {
+    val key = raw.trim().lowercase().replace("_", "").replace("-", "")
+    return when (key) {
+        "container", "pagecontainer" -> ChoreographyRole.Container
+        "card", "herocard" -> ChoreographyRole.Card
+        "row" -> ChoreographyRole.Row
+        "tile" -> ChoreographyRole.Tile
+        "header", "topbartitle", "headertitle" -> ChoreographyRole.Header
+        "title" -> ChoreographyRole.Title
+        "subtitle" -> ChoreographyRole.Subtitle
+        "icon" -> ChoreographyRole.Icon
+        "badge" -> ChoreographyRole.Badge
+        "action" -> ChoreographyRole.Action
+        "control" -> ChoreographyRole.Control
+        "hero" -> ChoreographyRole.Hero
+        "overlay", "sheet", "dialog" -> ChoreographyRole.Overlay
+        "custom" -> ChoreographyRole.Custom
+        else -> error("Unknown choreography role '$raw' in rule '$ruleId'")
     }
+}
 
-private fun parseChoreographyPath(raw: String, label: String): ChoreographyPath =
-    when (raw.trim().lowercase()) {
-        "linear" -> ChoreographyPath.Linear
-        "arcup", "arc_up" -> ChoreographyPath.ArcUp
-        "arcdown", "arc_down" -> ChoreographyPath.ArcDown
-        "arcauto", "arc_auto", "arc" -> ChoreographyPath.ArcAuto
-        else -> error("$label unknown path: $raw")
+private fun parseMorphMode(raw: String, ruleId: String): MorphMode {
+    return when (raw.trim().lowercase().replace("-", "_")) {
+        "layout_projection", "layoutprojection" -> MorphMode.LayoutProjection
+        "container_morph", "containermorph" -> MorphMode.ContainerMorph
+        "text_morph", "textmorph" -> MorphMode.TextMorph
+        "crossfade" -> MorphMode.Crossfade
+        else -> error("Unknown choreography morph mode '$raw' in rule '$ruleId'")
     }
+}
+
+private fun parseChoreographyPath(raw: String, ruleId: String): ChoreographyPath {
+    return when (raw.trim().lowercase().replace("-", "_")) {
+        "linear" -> ChoreographyPath.Linear
+        "arc_up", "arcup" -> ChoreographyPath.ArcUp
+        "arc_down", "arcdown" -> ChoreographyPath.ArcDown
+        "arc_auto", "arcauto", "arc" -> ChoreographyPath.ArcAuto
+        else -> error("Unknown choreography path '$raw' in rule '$ruleId'")
+    }
+}

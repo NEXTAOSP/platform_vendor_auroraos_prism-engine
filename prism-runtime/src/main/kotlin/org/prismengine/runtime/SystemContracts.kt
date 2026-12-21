@@ -2,6 +2,7 @@
 package org.prismengine.runtime
 
 import kotlinx.serialization.Serializable
+import org.prismengine.core.choreography.ChoreographyRecipe
 
 /**
  * Optional system-level theme declarations compiled from `system/<domain>.json` entries inside
@@ -28,7 +29,7 @@ data class PrismSystemTheme(
     val clockWidget: SystemClockWidgetSpec? = null,
     val qsPanel: SystemQsPanelSpec? = null,
     val notifications: SystemNotificationsSpec? = null,
-    val choreography: SystemChoreographySpec? = null,
+    val choreography: ChoreographyRecipe? = null,
 ) {
     val isEmpty: Boolean
         get() = icons == null && audio == null && haptics == null &&
@@ -469,7 +470,7 @@ data class SystemPageRecoilSpec(
 @Serializable
 data class SystemRecentsDockSpec(
     val enabled: Boolean = true,
-    /** One of `auto` (portrait bottom / landscape right), `bottom`, `right`. */
+    /** One of `auto` (portrait bottom / landscape right), `bottom`, `right`, `left`, `top`. */
     val edgeMode: String = "auto",
     val maxIcons: Int = 5,
     val iconSizeDp: Int = 52,
@@ -1076,9 +1077,7 @@ internal fun compileSystemTheme(
         require(SystemCapabilities.CHOREOGRAPHY in capabilities) {
             "system/choreography.json requires capability ${SystemCapabilities.CHOREOGRAPHY}"
         }
-        PackJson.decodeStrict<SystemChoreographySpec>(obj).also { spec ->
-            compileChoreography(spec, resources)
-        }
+        PackJson.decodeStrict<ChoreographyContract>(obj).compile(resources)
     }
 
     return PrismSystemTheme(
