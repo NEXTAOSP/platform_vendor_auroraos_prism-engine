@@ -29,9 +29,9 @@ private const val MAX_ENTRIES = 1024
 private val ROOT_ENTRIES = setOf("manifest.json", "archetype.json", "motion.json", "tokens.json", "properties.json")
 private val RESOURCE_PATH = Regex("resources/([0-9a-f]{64})\\.(png|jpg|webp|ttf|otf|ogg|zip)")
 private val SHADER_PATH = Regex("shaders/([a-z0-9_-]{1,48})\\.agsl")
-private val APP_OVERRIDE_PATH = Regex("apps/([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*)+)/(archetype|motion|tokens)\\.json")
+private val APP_OVERRIDE_PATH = Regex("apps/([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*)+)/(archetype|motion|tokens|choreography)\\.json")
 private val SYSTEM_DOC_PATH = Regex(
-    "system/(icons|audio|haptics|qs_header|udfps|wallpaper|lockscreen|glass|motion|volume_panel|power_menu|battery_bar|cutout_ring|dynamic_bar|bootanimation|aod|clock_widget|qs_panel|notifications)\\.json",
+    "system/(icons|audio|haptics|qs_header|udfps|wallpaper|lockscreen|glass|motion|volume_panel|power_menu|battery_bar|cutout_ring|dynamic_bar|bootanimation|aod|clock_widget|qs_panel|notifications|choreography)\\.json",
 )
 private val HEX = "0123456789abcdef"
 

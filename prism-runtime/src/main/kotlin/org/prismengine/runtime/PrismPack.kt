@@ -4,9 +4,12 @@ package org.prismengine.runtime
 import kotlinx.serialization.json.*
 import org.prismengine.core.LayoutRecipe
 import org.prismengine.core.PrismAppearance
+import org.prismengine.core.choreography.ChoreographyPresets
+import org.prismengine.core.choreography.ChoreographyRecipe
 
 internal val PackJson = Json { prettyPrint = true }
 internal val CAPABILITIES = setOf("archetype.layout.v1", "motion.vm.v1", "editor.properties.v1") + SystemCapabilities.ALL
+internal val APP_OVERRIDE_DOCUMENTS = EDITABLE_DOCUMENTS + "choreography"
 private val PACK_ID = Regex("[a-z][a-z0-9-]{0,63}")
 internal val PACKAGE_NAME = Regex("[a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*)+")
 private val SYSTEM_ICON_RESOURCE = Regex("resources/[0-9a-f]{64}\\.(png|webp)")
@@ -21,6 +24,7 @@ data class ResolvedPackSlice(
     val layout: LayoutRecipe,
     val motion: CompiledMotion,
     val appearance: PrismAppearance,
+    val choreography: ChoreographyRecipe = ChoreographyPresets.FluidMorph,
 )
 
 class PrismPack private constructor(
@@ -35,6 +39,7 @@ class PrismPack private constructor(
     private val compiledOverrides: Map<String, ResolvedPackSlice>,
     internal val systemDocs: Map<String, JsonObject> = emptyMap(),
     val systemTheme: PrismSystemTheme = PrismSystemTheme(),
+    val choreography: ChoreographyRecipe = ChoreographyPresets.FluidMorph,
     /** Non-fatal problems found while compiling the system theme (e.g. reserved capabilities). */
     val warnings: List<String> = emptyList(),
 ) {
@@ -44,15 +49,15 @@ class PrismPack private constructor(
     fun resource(name: String): ByteArray? = resources[name]?.copyOf()
 
     /**
-     * Resolves the effective layout, motion, and appearance for [packageName].
-     * If the pack ships `apps/<packageName>/(archetype|motion|tokens).json`, those overrides
-     * replace the corresponding global sections; un-overridden apps inherit the global theme.
+     * Resolves the effective layout, motion, appearance, and choreography for [packageName].
+     * If the pack ships `apps/<packageName>/(archetype|motion|tokens|choreography).json`, those
+     * overrides replace the corresponding global sections; un-overridden apps inherit the global theme.
      */
     fun resolveForApp(packageName: String?): ResolvedPackSlice {
         if (packageName != null) {
             compiledOverrides[packageName]?.let { return it }
         }
-        return ResolvedPackSlice(layout, motion, appearance)
+        return ResolvedPackSlice(layout, motion, appearance, choreography)
     }
 
     internal fun matches(other: PrismPack): Boolean =
@@ -231,9 +236,13 @@ class PrismPack private constructor(
             val globalLayout = layout(documents)
             val globalMotion = motion(documents)
             val globalAppearance = appearance(documents)
+            require(systemDocs.keys.all { it in SYSTEM_DOCUMENTS }) { "Unknown system document" }
+            val systemTheme = compileSystemTheme(systemDocs, manifest.capabilities, resources)
+            val globalChoreography = systemTheme.choreography?.let { compileChoreography(it, resources) }
+                ?: ChoreographyPresets.FluidMorph
             val compiledOverrides = appOverrides.mapValues { (pkg, overrides) ->
                 require(PACKAGE_NAME.matches(pkg)) { "Invalid app override package name: $pkg" }
-                require(overrides.isNotEmpty() && overrides.keys.all { it in EDITABLE_DOCUMENTS }) {
+                require(overrides.isNotEmpty() && overrides.keys.all { it in APP_OVERRIDE_DOCUMENTS }) {
                     "Invalid app override documents for $pkg"
                 }
                 ResolvedPackSlice(
@@ -242,15 +251,16 @@ class PrismPack private constructor(
                     appearance = overrides["tokens"]?.let {
                         PackJson.decodeStrict<TokensContract>(it).compile().also(::verifyFontResources)
                     } ?: globalAppearance,
+                    choreography = overrides["choreography"]?.let {
+                        compileChoreography(PackJson.decodeStrict<SystemChoreographySpec>(it), resources)
+                    } ?: globalChoreography,
                 )
             }
-            require(systemDocs.keys.all { it in SYSTEM_DOCUMENTS }) { "Unknown system document" }
-            val systemTheme = compileSystemTheme(systemDocs, manifest.capabilities, resources)
             val warnings = SystemCapabilities.reservedWarnings(manifest.capabilities)
             return PrismPack(
                 manifest, documents, properties, resources,
                 globalLayout, globalMotion, globalAppearance,
-                appOverrides, compiledOverrides, systemDocs, systemTheme, warnings,
+                appOverrides, compiledOverrides, systemDocs, systemTheme, globalChoreography, warnings,
             )
         }
     }

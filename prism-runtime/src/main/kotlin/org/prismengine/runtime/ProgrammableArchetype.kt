@@ -9,7 +9,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.*
+import androidx.compose.runtime.*\
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -45,7 +45,15 @@ class ProgrammableArchetype(
             GraphEffects(slice.motion, slice.appearance, entrance)
         }
         val resourceLoader = remember(pack) { { name: String -> pack.resource(name) } }
-        PrismRecipeSurface(shell, recipe, slice.appearance, modifier, effects, resourceLoader)
+        PrismRecipeSurface(
+            shell,
+            recipe,
+            slice.appearance,
+            modifier,
+            effects,
+            resourceLoader,
+            choreography = slice.choreography,
+        )
     }
 }
 
@@ -74,8 +82,7 @@ private class GraphEffects(
     ): Modifier {
         val graph = motion.graph
         val pointer = remember(node.id) { PointerMotion() }
-        val workspace = remember { MotionWorkspace() }
-        val pressed = interaction?.collectIsPressedAsState()
+        val workspace = remember { MotionWorkspace() }\n        val pressed = interaction?.collectIsPressedAsState()
         val pointerEnabled = when (node) {
             is PrismNode.Toggle -> node.enabled
             is PrismNode.Action -> node.enabled
