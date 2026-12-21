@@ -21,6 +21,9 @@ object AuroraQsContract {
     /** Implicit intent action for launching the WYSIWYG Quick Settings Studio. */
     const val ACTION_QS_STUDIO = "org.auroraaosp.action.QS_STUDIO"
 
+    /** Sentinel value persisted in [KEY_WIDGETS_SPECS] when the user explicitly disables all widgets. */
+    const val WIDGETS_NONE_SENTINEL = "none"
+
     // =========================================================================
     // 1. MistOS 17 / Axion Compose QS Keys (Settings.Secure unless noted)
     // =========================================================================
@@ -76,7 +79,7 @@ object AuroraQsContract {
     /** Active tile & slider image fill toggle (`1` = on, `0` = off). */
     const val KEY_AX_QS_IMAGE_FILL_ENABLED = "ax_qs_image_fill_enabled"
 
-    /** Persisted URI of the cropped image used for active tiles & slider fills. */
+    /** Persisted URI of the image used for active tiles & slider fills. */
     const val KEY_AX_QS_IMAGE_FILL_URI = "ax_qs_image_fill_uri"
 
     /** Media seekbar style in `Settings.System` (`0` default, `1` waveform, `2` glowing, `3` gradient wave, `4` COS). */
@@ -106,7 +109,8 @@ object AuroraQsContract {
 
     /**
      * Ordered comma-separated widget specs with spans, e.g.
-     * `media:2x2,connectivity:2x2,weather:2x1,access:4x1,memory:2x1`.
+     * `media:2x2,connectivity:2x2,weather:2x1,access:4x1,memory:2x1,sliders:4x1`.
+     * Uses [WIDGETS_NONE_SENTINEL] when explicitly emptied by the user.
      */
     const val KEY_WIDGETS_SPECS = "aurora_qs_widgets_specs"
 
@@ -132,7 +136,7 @@ object AuroraQsContract {
     /** Surface rendering mode (`m3_expressive`, `liquid_glass`, `mist_frosted`, `frosted_outline`). */
     const val KEY_PRISM_SURFACE_MATERIAL = "aurora_qs_surface_material"
 
-    /** Active QS tile corner radius in dp (8..32, default 24). */
+    /** Active QS tile corner radius in dp (8..32, default 22). */
     const val KEY_PRISM_TILE_RADIUS_ACTIVE = "aurora_qs_tile_radius_active_dp"
 
     /** Inactive QS tile corner radius in dp (8..32, default 28). */
@@ -343,10 +347,15 @@ object AuroraQsContract {
     }
 
     fun parseWidgetSpecs(raw: String?): List<WidgetSpec> {
+        if (raw == null) return parseWidgetSpecsFallback()
+        val normalized = raw.trim().lowercase()
+        if (normalized == WIDGETS_NONE_SENTINEL) return emptyList()
+        if (normalized.isEmpty()) return parseWidgetSpecsFallback()
+
         val seen = LinkedHashSet<String>()
         val result = mutableListOf<WidgetSpec>()
-        raw.orEmpty().split(',').forEach { token ->
-            val trimmed = token.trim().lowercase()
+        normalized.split(',').forEach { token ->
+            val trimmed = token.trim()
             if (trimmed.isEmpty()) return@forEach
             val parts = trimmed.split(':')
             val id = parts.getOrElse(0) { "" }.trim()
@@ -369,21 +378,22 @@ object AuroraQsContract {
 
     fun serializeWidgetSpecs(specs: List<WidgetSpec>): String {
         val seen = LinkedHashSet<String>()
-        return specs.mapNotNull { spec ->
+        val items = specs.mapNotNull { spec ->
             val id = spec.id.trim().lowercase()
             if (id !in WIDGET_CATALOG || !seen.add(id)) null
             else WidgetSpec(id, spec.colSpan.coerceIn(1, 4), spec.rowSpan.coerceIn(1, 2)).serialize()
-        }.joinToString(",")
+        }
+        return if (items.isEmpty()) WIDGETS_NONE_SENTINEL else items.joinToString(",")
     }
 
     fun defaultSpanFor(id: String): String = when (id) {
         "media", "connectivity" -> "2x2"
-        "access" -> "4x1"
+        "access", "sliders" -> "4x1"
         else -> "2x1"
     }
 
     private fun defaultColSpan(id: String): Int = when (id) {
-        "access" -> 4
+        "access", "sliders" -> 4
         else -> 2
     }
 
@@ -414,7 +424,7 @@ object AuroraQsContract {
         mediaSeekbarStyle = readSystemInt(cr, KEY_MEDIA_SEEKBAR_STYLE, DEFAULT_MEDIA_SEEKBAR_STYLE).coerceIn(0, 4),
         cosLightShaders = readSecureBool(cr, KEY_AX_QS_COS_LIGHT_SHADERS, DEFAULT_AX_QS_COS_LIGHT_SHADERS),
         widgetsEnabled = readSecureBool(cr, KEY_WIDGETS_ENABLED, DEFAULT_WIDGETS_ENABLED),
-        widgetSpecs = parseWidgetSpecs(readSecureString(cr, KEY_WIDGETS_SPECS, DEFAULT_WIDGETS_SPECS)),
+        widgetSpecs = parseWidgetSpecs(readSecureNullableString(cr, KEY_WIDGETS_SPECS)),
         widgetsPagerEnabled = readSecureBool(cr, KEY_WIDGETS_PAGER_ENABLED, DEFAULT_WIDGETS_PAGER_ENABLED),
         widgetsPagerIndicator = readSecureBool(cr, KEY_WIDGETS_PAGER_INDICATOR, DEFAULT_WIDGETS_PAGER_INDICATOR),
         widgetsShareImageFill = readSecureBool(cr, KEY_WIDGETS_SHARE_IMAGE_FILL, DEFAULT_WIDGETS_SHARE_IMAGE_FILL),
@@ -593,4 +603,9 @@ object AuroraQsContract {
         runCatching {
             Settings.Secure.getString(cr, key) ?: default
         }.getOrDefault(default)
+
+    private fun readSecureNullableString(cr: ContentResolver, key: String): String? =
+        runCatching {
+            Settings.Secure.getString(cr, key)
+        }.getOrNull()
 }
