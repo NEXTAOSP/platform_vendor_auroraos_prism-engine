@@ -14,6 +14,7 @@ enum class MotionInput(val symbol: String) {
     Time("t"), PointerX("px"), PointerY("py"), Press("press"), Checked("checked"),
     DragX("dx"), DragY("dy"), VelocityX("vx"), VelocityY("vy"), Enter("enter"),
     Index("i"), Count("n"), Row("row"), Column("col"), Exit("exit"), Live("live"),
+    DistRank("distRank"), DistNorm("distNorm"), NavDir("navDir"),
 }
 
 /** Allocate one workspace per rendering owner and reuse it across frames and channels. */

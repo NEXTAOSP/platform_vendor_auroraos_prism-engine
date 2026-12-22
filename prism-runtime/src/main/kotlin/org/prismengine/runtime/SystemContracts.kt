@@ -2,6 +2,7 @@
 package org.prismengine.runtime
 
 import kotlinx.serialization.Serializable
+import org.prismengine.core.choreography.ChoreographyRecipe
 
 /**
  * Optional system-level theme declarations compiled from `system/<domain>.json` entries inside
@@ -28,6 +29,7 @@ data class PrismSystemTheme(
     val clockWidget: SystemClockWidgetSpec? = null,
     val qsPanel: SystemQsPanelSpec? = null,
     val notifications: SystemNotificationsSpec? = null,
+    val choreography: ChoreographyRecipe? = null,
 ) {
     val isEmpty: Boolean
         get() = icons == null && audio == null && haptics == null &&
@@ -35,7 +37,7 @@ data class PrismSystemTheme(
             glass == null && motion == null && volumePanel == null && powerMenu == null &&
             batteryBar == null && cutoutRing == null && dynamicBar == null &&
             bootAnimation == null && aod == null && clockWidget == null &&
-            qsPanel == null && notifications == null
+            qsPanel == null && notifications == null && choreography == null
 }
 
 @Serializable
@@ -468,7 +470,7 @@ data class SystemPageRecoilSpec(
 @Serializable
 data class SystemRecentsDockSpec(
     val enabled: Boolean = true,
-    /** One of `auto` (portrait bottom / landscape right), `bottom`, `right`. */
+    /** One of `auto` (portrait bottom / landscape right), `bottom`, `right`, `left`, `top`. */
     val edgeMode: String = "auto",
     val maxIcons: Int = 5,
     val iconSizeDp: Int = 52,
@@ -657,11 +659,12 @@ internal object SystemCapabilities {
     const val CLOCK_WIDGET = "system.clock_widget.v1"
     const val QS_PANEL = "system.qs_panel.v1"
     const val NOTIFICATIONS = "system.notifications.v1"
+    const val CHOREOGRAPHY = "system.choreography.v1"
 
     val ALL = setOf(
         FONT, ICONS, AUDIO, HAPTICS, QS_HEADER, UDFPS, WALLPAPER, LOCKSCREEN, GLASS, MOTION,
         VOLUME_PANEL, POWER_MENU, BATTERY_BAR, CUTOUT_RING, DYNAMIC_BAR,
-        BOOT_ANIMATION, AOD, CLOCK_WIDGET, QS_PANEL, NOTIFICATIONS,
+        BOOT_ANIMATION, AOD, CLOCK_WIDGET, QS_PANEL, NOTIFICATIONS, CHOREOGRAPHY,
     )
 
     val RESERVED = emptySet<String>()
@@ -676,7 +679,7 @@ internal object SystemCapabilities {
 internal val SYSTEM_DOCUMENTS = setOf(
     "icons", "audio", "haptics", "qs_header", "udfps", "wallpaper", "lockscreen", "glass", "motion",
     "volume_panel", "power_menu", "battery_bar", "cutout_ring", "dynamic_bar",
-    "bootanimation", "aod", "clock_widget", "qs_panel", "notifications",
+    "bootanimation", "aod", "clock_widget", "qs_panel", "notifications", "choreography",
 )
 
 private val IMAGE_RESOURCE_PATH = Regex("resources/[0-9a-f]{64}\\.(png|jpg|webp)")
@@ -1070,6 +1073,13 @@ internal fun compileSystemTheme(
         }
     }
 
+    val choreography = systemDocs["choreography"]?.let { obj ->
+        require(SystemCapabilities.CHOREOGRAPHY in capabilities) {
+            "system/choreography.json requires capability ${SystemCapabilities.CHOREOGRAPHY}"
+        }
+        PackJson.decodeStrict<ChoreographyContract>(obj).compile(resources)
+    }
+
     return PrismSystemTheme(
         icons = icons,
         audio = audio,
@@ -1090,6 +1100,7 @@ internal fun compileSystemTheme(
         clockWidget = clockWidget,
         qsPanel = qsPanel,
         notifications = notifications,
+        choreography = choreography,
     )
 }
 

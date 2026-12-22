@@ -54,6 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.launch
+import org.prismengine.core.choreography.ChoreographyRecipe
+import org.prismengine.core.choreography.ChoreographyRole
+import org.prismengine.core.choreography.LocalPrismChoreographer
+import org.prismengine.core.choreography.LocalPrismChoreographyRecipe
+import org.prismengine.core.choreography.PrismChoreographyHost
+import org.prismengine.core.choreography.prismChoreographyElement
 
 /** Exposes the active [PrismAppearance] tokens to [PrismNode.Custom] descendants inside [PrismHost]. */
 val LocalPrismAppearance = staticCompositionLocalOf { BaselineMd3eArchetype.appearance }
@@ -160,12 +166,14 @@ fun PrismRecipeSurface(
     modifier: Modifier = Modifier,
     effects: RecipeEffects = ExpressiveEffects,
     resourceLoader: ((String) -> ByteArray?)? = null,
+    choreography: ChoreographyRecipe? = null,
 ) {
     val colors = resolvePrismColorScheme(appearance)
     // A host may pass the theme loader explicitly or provide it once through
     // LocalPrismResourceLoader (PrismHost does this). Pack fonts and pack icon fonts both need it.
     val ambientLoader = LocalPrismResourceLoader.current
     val loader: (String) -> ByteArray? = resourceLoader ?: ambientLoader
+    val activeChoreography = choreography ?: LocalPrismChoreographyRecipe.current
     val bodyFont = remember(appearance.font, loader) {
         resolvePrismFontFamily(appearance.font, loader)
     }
@@ -189,22 +197,27 @@ fun PrismRecipeSurface(
         ) {
             val holder = rememberSaveableStateHolder()
             Surface(modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
-                if (shell.sections.isNotEmpty()) {
-                    val selected = shell.sections.indexOfFirst { it.id == shell.selectedSection }.coerceAtLeast(0)
-                    when (recipe.shell) {
-                        ShellTopology.BottomBar, ShellTopology.FloatingCapsule ->
-                            StandardShell(shell, selected, recipe, appearance, loader) { section, padding ->
-                                holder.SaveableStateProvider(section.id) {
-                                    RenderSection(section, recipe, appearance, effects, Modifier.fillMaxSize(), padding = padding, resourceLoader = loader)
+                PrismChoreographyHost(
+                    recipe = activeChoreography,
+                    resourceLoader = loader,
+                ) {
+                    if (shell.sections.isNotEmpty()) {
+                        val selected = shell.sections.indexOfFirst { it.id == shell.selectedSection }.coerceAtLeast(0)
+                        when (recipe.shell) {
+                            ShellTopology.BottomBar, ShellTopology.FloatingCapsule ->
+                                StandardShell(shell, selected, recipe, appearance, loader) { section, padding ->
+                                    holder.SaveableStateProvider(section.id) {
+                                        RenderSection(section, recipe, appearance, effects, Modifier.fillMaxSize(), padding = padding, resourceLoader = loader)
+                                    }
                                 }
+                            ShellTopology.PanoramaPivot -> PanoramaShell(shell, selected, appearance) { page, mod, offset ->
+                                val section = shell.sections[page]
+                                RenderSection(section, recipe, appearance, effects, mod, offset, resourceLoader = loader)
                             }
-                        ShellTopology.PanoramaPivot -> PanoramaShell(shell, selected, appearance) { page, modifier, offset ->
-                            val section = shell.sections[page]
-                            RenderSection(section, recipe, appearance, effects, modifier, offset, resourceLoader = loader)
                         }
                     }
+                    SemanticOverlay(shell.overlay, recipe, appearance)
                 }
-                SemanticOverlay(shell.overlay, recipe, appearance)
             }
         }
     }
@@ -222,6 +235,8 @@ private fun StandardShell(
     val pager = rememberPagerState(initialPage = selected.coerceIn(0, (count - 1).coerceAtLeast(0))) { count }
     val scope = rememberCoroutineScope()
     val currentShell by rememberUpdatedState(shell)
+    val choreographer = LocalPrismChoreographer.current
+    var lastObservedIndex by remember { mutableIntStateOf(selected.coerceIn(0, (count - 1).coerceAtLeast(0))) }
 
     LaunchedEffect(pager, count) {
         snapshotFlow { pager.settledPage }.collect { page ->
@@ -233,6 +248,14 @@ private fun StandardShell(
     }
     LaunchedEffect(selected, count) {
         val target = selected.coerceIn(0, (count - 1).coerceAtLeast(0))
+        val shouldChoreograph = target != lastObservedIndex && pager.settledPage != target
+        val fromSection = sections.getOrNull(lastObservedIndex)
+        val toSection = sections.getOrNull(target)
+        val dir = if (target >= lastObservedIndex) 1 else -1
+        lastObservedIndex = target
+        if (shouldChoreograph && fromSection != null && toSection != null) {
+            choreographer?.beginTransition(scope, fromSection.id, toSection.id, dir)
+        }
         if (pager.currentPage != target) {
             pager.animateScrollToPage(target)
         }
@@ -262,7 +285,15 @@ private fun StandardShell(
                     title = {
                         Text(
                             appearance.text.apply(section.title, TextScope.Section),
-                            Modifier.semantics { heading() },
+                            Modifier
+                                .prismChoreographyElement(
+                                    id = "${section.id}/header",
+                                    pageId = section.id,
+                                    role = ChoreographyRole.Header,
+                                    title = section.title,
+                                    iconToken = section.icon,
+                                )
+                                .semantics { heading() },
                         )
                     },
                     colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -556,7 +587,9 @@ private fun PanoramaShell(
     val pager = rememberPagerState(initialPage = if (count == 1) 0 else middle + selected) { if (count > 1) Int.MAX_VALUE else 1 }
     val scope = rememberCoroutineScope()
     val currentShell by rememberUpdatedState(shell)
+    val choreographer = LocalPrismChoreographer.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var lastObservedIndex by remember { mutableIntStateOf(selected.coerceIn(0, (count - 1).coerceAtLeast(0))) }
     LaunchedEffect(pager, count) {
         snapshotFlow { pager.settledPage }.collect { page ->
             val section = currentShell.sections[page % count]
@@ -570,6 +603,13 @@ private fun PanoramaShell(
             relative > count / 2 -> relative - count
             relative < -count / 2 -> relative + count
             else -> relative
+        }
+        val target = selected.coerceIn(0, (count - 1).coerceAtLeast(0))
+        val fromSection = sections.getOrNull(lastObservedIndex)
+        val toSection = sections.getOrNull(target)
+        lastObservedIndex = target
+        if (offset != 0 && fromSection != null && toSection != null) {
+            choreographer?.beginTransition(scope, fromSection.id, toSection.id, if (offset >= 0) 1 else -1)
         }
         if (offset != 0) pager.animateScrollToPage(page + offset)
     }
@@ -777,6 +817,7 @@ internal fun RenderSection(
     val density = androidx.compose.ui.platform.LocalLayoutDirection.current
     val outer = appearance.outerPadding.dp
     val shape = remember(appearance.corner) { RoundedCornerShape(appearance.corner.dp) }
+    val pageId = section.id
     LazyColumn(
         modifier.semantics { isTraversalGroup = true },
         contentPadding = PaddingValues(
@@ -791,11 +832,21 @@ internal fun RenderSection(
                     val isGrouped = recipe.collectionFor(collection.role) == CollectionTopology.GroupedCards
                     Text(
                         appearance.text.apply(collection.title!!, TextScope.Heading),
-                        Modifier.padding(
-                            start = if (isGrouped) 8.dp else 0.dp,
-                            top = if (colIndex == 0) 8.dp else 16.dp,
-                            bottom = 8.dp,
-                        ).semantics { heading() },
+                        Modifier
+                            .prismChoreographyElement(
+                                id = "$pageId/heading/${collection.id}",
+                                pageId = pageId,
+                                role = ChoreographyRole.Title,
+                                title = collection.title,
+                                index = colIndex,
+                                count = section.collections.size,
+                            )
+                            .padding(
+                                start = if (isGrouped) 8.dp else 0.dp,
+                                top = if (colIndex == 0) 8.dp else 16.dp,
+                                bottom = 8.dp,
+                            )
+                            .semantics { heading() },
                         style = if (isGrouped) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -806,7 +857,7 @@ internal fun RenderSection(
                 }
             }
             when (recipe.collectionFor(collection.role)) {
-                CollectionTopology.TileGrid -> tileItems(collection, recipe, appearance, shape, effects, progress, resourceLoader)
+                CollectionTopology.TileGrid -> tileItems(pageId, collection, recipe, appearance, shape, effects, progress, resourceLoader)
                 CollectionTopology.GroupedCards, CollectionTopology.VerticalList -> {
                     val grouped = recipe.collectionFor(collection.role) == CollectionTopology.GroupedCards
                     items(
@@ -826,14 +877,18 @@ internal fun RenderSection(
                             else -> appearance.gap.dp
                         }
                         val base = Modifier.fillMaxWidth().padding(bottom = bottomGap)
+                        val surfaceBg = if (grouped && !isCustom) MaterialTheme.colorScheme.surfaceBright else Color.Transparent
                         SemanticNode(
                             node, recipe.slots.getValue(node.kind), appearance,
-                            if (grouped && !isCustom) base.clip(container).background(MaterialTheme.colorScheme.surfaceBright) else base,
+                            if (grouped && !isCustom) base.clip(container).background(surfaceBg) else base,
                             NodePosition(index, collection.nodes.size, index, 0), progress, effects, shape = container,
                             controlStyle = recipe.controls,
                             controlRecipe = recipe.controlRecipe,
                             surfaceShader = recipe.shaders.surface,
                             resourceLoader = resourceLoader,
+                            pageId = pageId,
+                            ghostSurfaceColor = surfaceBg,
+                            cornerRadiusDp = if (grouped && !isCustom && index > 0 && index < collection.nodes.lastIndex) 4f else appearance.corner,
                         )
                     }
                 }
@@ -843,6 +898,7 @@ internal fun RenderSection(
 }
 
 private fun LazyListScope.tileItems(
+    pageId: String,
     collection: PrismCollection, recipe: LayoutRecipe, appearance: PrismAppearance,
     shape: RoundedCornerShape, effects: RecipeEffects, progress: PageProgress?,
     resourceLoader: (String) -> ByteArray? = { null },
@@ -876,6 +932,9 @@ private fun LazyListScope.tileItems(
                                 controlRecipe = recipe.controlRecipe,
                                 surfaceShader = recipe.shaders.surface,
                                 resourceLoader = resourceLoader,
+                                pageId = pageId,
+                                ghostSurfaceColor = MaterialTheme.colorScheme.surface,
+                                cornerRadiusDp = appearance.corner,
                             )
                         }
                     }

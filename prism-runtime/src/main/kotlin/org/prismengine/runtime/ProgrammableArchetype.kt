@@ -45,7 +45,15 @@ class ProgrammableArchetype(
             GraphEffects(slice.motion, slice.appearance, entrance)
         }
         val resourceLoader = remember(pack) { { name: String -> pack.resource(name) } }
-        PrismRecipeSurface(shell, recipe, slice.appearance, modifier, effects, resourceLoader)
+        PrismRecipeSurface(
+            shell = shell,
+            recipe = recipe,
+            appearance = slice.appearance,
+            modifier = modifier,
+            effects = effects,
+            resourceLoader = resourceLoader,
+            choreography = slice.choreography,
+        )
     }
 }
 

@@ -3,6 +3,10 @@ package org.prismengine.core
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,8 +46,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.prismengine.core.choreography.LocalPrismChoreographyRecipe
 
 /**
  * Progressive-disclosure card for Prism hosts (Settings, Prism Studio, SystemUI):
@@ -72,15 +78,22 @@ fun PrismProgressiveCard(
 ) {
     val appearance = LocalPrismAppearance.current
     val recipe = LocalPrismRecipe.current
+    val choreography = LocalPrismChoreographyRecipe.current
     val colors = MaterialTheme.colorScheme
     val corner = appearance.corner.dp
     val shape = RoundedCornerShape(corner)
     val isAngular = recipe.controls == ControlStyle.AngularFlat
+    val sizeSpring = remember(choreography) {
+        choreography.spring("hero").toSpringSpec<IntSize>()
+    }
+    val fadeSpring = remember(choreography) {
+        choreography.spring("title").toSpringSpec<Float>()
+    }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(),
+            .animateContentSize(animationSpec = sizeSpring),
         shape = shape,
         color = if (isAngular) colors.surface else colors.surfaceBright,
         contentColor = colors.onSurface,
@@ -271,7 +284,11 @@ fun PrismProgressiveCard(
             }
 
             if (advancedContent != null) {
-                AnimatedVisibility(visible = expanded) {
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = fadeIn(animationSpec = fadeSpring) + expandVertically(animationSpec = sizeSpring),
+                    exit = fadeOut(animationSpec = fadeSpring) + shrinkVertically(animationSpec = sizeSpring),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
