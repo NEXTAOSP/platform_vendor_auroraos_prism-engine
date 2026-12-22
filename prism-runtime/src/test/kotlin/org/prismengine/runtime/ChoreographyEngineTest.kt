@@ -7,7 +7,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.prismengine.core.choreography.ActivityAnchorPayload
+import org.prismengine.core.choreography.BridgePhase
+import org.prismengine.core.choreography.BridgeProjectionSession
 import org.prismengine.core.choreography.ChoreographyEvalContext
+import org.prismengine.core.choreography.ChoreographyLabConfig
 import org.prismengine.core.choreography.ChoreographyPath
 import org.prismengine.core.choreography.ChoreographyPresets
 import org.prismengine.core.choreography.ChoreographyRole
@@ -15,10 +19,12 @@ import org.prismengine.core.choreography.ElementMatcherEngine
 import org.prismengine.core.choreography.ElementSnapshot
 import org.prismengine.core.choreography.LayoutProjectionMath
 import org.prismengine.core.choreography.MorphMode
+import org.prismengine.core.choreography.PrismChoreographyLab
 import org.prismengine.core.choreography.SceneSnapshot
 import org.prismengine.core.choreography.SpringSolver
 import org.prismengine.core.choreography.SpringState
 import org.prismengine.core.choreography.SpringTuning
+import org.prismengine.core.choreography.UnmatchedPartitionPlanner
 
 class ChoreographyEngineTest {
 
@@ -195,5 +201,151 @@ class ChoreographyEngineTest {
         }
         assertTrue(threwMissingShader)
         assertFalse(recipe.rules.isEmpty())
+    }
+
+    @Test
+    fun choreographyLabOverridesHotSwitchPresetSpringsArcDelayAndSlowMotion() {
+        PrismChoreographyLab.reset()
+        try {
+            val base = ChoreographyPresets.FluidMorph
+            // Disabled lab config leaves recipe untouched.
+            assertEquals(base, PrismChoreographyLab.resolveRecipe(base))
+
+            // Hot-switch preset + tune stiffness, dampingRatio, arcIntensity, baseDelayMs, slowMo, wireframes.
+            PrismChoreographyLab.setPreset(ChoreographyPresets.ID_LIQUID_BREATH)
+            PrismChoreographyLab.setSpring(stiffness = 600f, dampingRatio = 0.75f)
+            PrismChoreographyLab.setArcIntensity(0.32f)
+            PrismChoreographyLab.setBaseDelayMs(24f)
+            PrismChoreographyLab.setSlowMotionScale(3.5f)
+            PrismChoreographyLab.setShowAnchorWireframes(true)
+
+            val tuned = PrismChoreographyLab.resolveRecipe(base)
+            assertEquals(ChoreographyPresets.ID_LIQUID_BREATH, tuned.presetId)
+            assertEquals(600f, tuned.spring("hero").stiffness, 2.0f)
+            assertEquals(0.75f, tuned.spring("hero").dampingRatio, 0.001f)
+            assertTrue(tuned.rules.all { it.action.arcCurvature in 0.31f..0.33f })
+
+            val ctx = ChoreographyEvalContext(index = 1, count = 4, distRank = 2, distNorm = 0.4f, direction = 1f)
+            assertEquals(48f, tuned.enterUnmatched.resolveDelayMs(ctx), 0.1f)
+            assertEquals(3.5f, PrismChoreographyLab.currentConfig().effectiveSlowMotionScale, 0.001f)
+            assertEquals(3.5f, PrismChoreographyLab.currentConfig().effectiveDurationScale(1f), 0.001f)
+            assertTrue(PrismChoreographyLab.currentConfig().effectiveShowWireframes)
+
+            // Setting preset to "off" disables budget immediately.
+            PrismChoreographyLab.setPreset(ChoreographyPresets.ID_OFF)
+            assertFalse(PrismChoreographyLab.resolveRecipe(base).budget.enabled)
+
+            // Zero arc collapses paths to Linear.
+            val linearOnly = ChoreographyLabConfig(enabled = true, arcIntensity = 0f).applyTo(base)
+            assertTrue(linearOnly.rules.all { it.action.path == ChoreographyPath.Linear })
+        } finally {
+            PrismChoreographyLab.reset()
+        }
+    }
+
+    @Test
+    fun bridgeUnmatchedPartitionRespectsMotionVmDistRankDistNormNavDir() {
+        val raw = """
+            {
+              "version": 1,
+              "preset": "fluid_morph",
+              "parameters": { "step": 15.0 },
+              "enterUnmatched": {
+                "spring": "cascade",
+                "translateXExpr": "24 * navDir",
+                "translateYExpr": "18 + distRank * step",
+                "delayMsExpr": "clamp(distNorm * 100, 0, 120)"
+              }
+            }
+        """.trimIndent()
+        val recipe = PackJson.decodeStrict<ChoreographyContract>(PackJson.parseToJsonElement(raw)).compile()
+        val viewport = Rect(0f, 0f, 1080f, 2400f)
+        val anchor = Rect(40f, 800f, 1040f, 1000f) // center.y = 900
+        val unmatched = listOf(
+            ElementSnapshot("above_far", "dest", ChoreographyRole.Row, Rect(40f, 200f, 1040f, 320f), index = 0, count = 4),
+            ElementSnapshot("above_near", "dest", ChoreographyRole.Row, Rect(40f, 600f, 1040f, 720f), index = 1, count = 4),
+            ElementSnapshot("below_near", "dest", ChoreographyRole.Row, Rect(40f, 1100f, 1040f, 1220f), index = 2, count = 4),
+            ElementSnapshot("below_far", "dest", ChoreographyRole.Row, Rect(40f, 1700f, 1040f, 1820f), index = 3, count = 4),
+        )
+
+        val plansForward = UnmatchedPartitionPlanner.plan(anchor, viewport, unmatched, recipe, direction = 1, isExiting = false)
+        assertEquals(4, plansForward.size)
+        val aboveNear = plansForward.first { it.element.id == "above_near" }
+        val aboveFar = plansForward.first { it.element.id == "above_far" }
+        val belowNear = plansForward.first { it.element.id == "below_near" }
+        val belowFar = plansForward.first { it.element.id == "below_far" }
+
+        assertEquals(0, aboveNear.distRank)
+        assertEquals(1, aboveFar.distRank)
+        assertEquals(0, belowNear.distRank)
+        assertEquals(1, belowFar.distRank)
+        assertTrue(aboveFar.distNorm > aboveNear.distNorm)
+        assertTrue(belowFar.distNorm > belowNear.distNorm)
+        assertTrue(belowFar.delayMs > belowNear.delayMs)
+        assertEquals(24f, belowNear.translateXDp, 0.01f)
+        assertEquals(18f + 15f, belowFar.translateYDp, 0.01f)
+
+        // Reverse navDir flips horizontal direction cleanly.
+        val plansBack = UnmatchedPartitionPlanner.plan(anchor, viewport, unmatched, recipe, direction = -1, isExiting = false)
+        assertEquals(-24f, plansBack.first { it.element.id == "below_near" }.translateXDp, 0.01f)
+    }
+
+    @Test
+    fun bridgeProjectionAndPredictiveBackVelocityInheritanceOnCancelAndCommit() {
+        val viewport = Rect(0f, 0f, 1080f, 2400f)
+        val sourceRect = Rect(48f, 640f, 520f, 880f)
+        val targetRect = Rect(0f, 120f, 1080f, 1600f)
+        val payload = ActivityAnchorPayload(
+            sharedKey = "domain_appearance",
+            sourceBoundsOnScreen = sourceRect,
+            cornerRadiusPx = 48f,
+            navigationDirection = 1,
+        )
+
+        // 1. Slow-motion comparison: 4x slow-mo advances less far in 6 frames than 1x real-time.
+        val fastSession = BridgeProjectionSession(payload, targetRect, 0f, viewport, ChoreographyPresets.FluidMorph, emptyList(), density = 3f)
+        val slowSession = BridgeProjectionSession(payload, targetRect, 0f, viewport, ChoreographyPresets.FluidMorph, emptyList(), density = 3f)
+        repeat(6) {
+            fastSession.step(1f / 120f, slowMotionScale = 1f)
+            slowSession.step(1f / 120f, slowMotionScale = 4f)
+        }
+        assertTrue(fastSession.progress.value > slowSession.progress.value)
+        val midProj = fastSession.currentProjection()
+        assertEquals(1f, midProj.scaleX * midProj.inverseScaleX, 0.02f)
+        assertEquals(1f, midProj.scaleY * midProj.inverseScaleY, 0.02f)
+
+        // 2. Predictive Back mid-flight interruption -> cancel inherits velocity & settles cleanly.
+        val t0 = 1_000_000_000L
+        fastSession.onPredictiveBackStarted(touchX = 40f, touchY = 900f, swipeEdge = 0, timestampNanos = t0)
+        assertEquals(BridgePhase.PredictiveBackScrubbing, fastSession.phase)
+        fastSession.onPredictiveBackProgressed(0.18f, touchX = 160f, touchY = 920f, swipeEdge = 0, timestampNanos = t0 + 16_000_000L)
+        fastSession.onPredictiveBackProgressed(0.36f, touchX = 300f, touchY = 950f, swipeEdge = 0, timestampNanos = t0 + 32_000_000L)
+        assertTrue(fastSession.x.velocity > 100f)
+
+        fastSession.onPredictiveBackCancelled()
+        assertEquals(BridgePhase.PredictiveBackCancelling, fastSession.phase)
+        assertTrue(fastSession.x.velocity > 100f)
+        var cancelledSettled = false
+        repeat(320) {
+            if (fastSession.step(1f / 120f)) cancelledSettled = true
+        }
+        assertTrue(cancelledSettled)
+        assertEquals(BridgePhase.Settled, fastSession.phase)
+        assertEquals(targetRect.center.x, fastSession.x.value, 1.0f)
+
+        // 3. Predictive Back commit inherits velocity and flies back to sourceRect.
+        fastSession.onPredictiveBackStarted(touchX = 40f, touchY = 900f, swipeEdge = 0, timestampNanos = t0 + 100_000_000L)
+        fastSession.onPredictiveBackProgressed(0.42f, touchX = 280f, touchY = 860f, swipeEdge = 0, timestampNanos = t0 + 120_000_000L)
+        fastSession.onPredictiveBackCommitted()
+        assertEquals(BridgePhase.PredictiveBackReturning, fastSession.phase)
+        assertTrue(fastSession.x.velocity > 100f)
+        var returned = false
+        repeat(320) {
+            if (fastSession.step(1f / 120f)) returned = true
+        }
+        assertTrue(returned)
+        assertEquals(BridgePhase.Finished, fastSession.phase)
+        assertEquals(sourceRect.center.x, fastSession.x.value, 1.5f)
+        assertEquals(sourceRect.center.y, fastSession.y.value, 1.5f)
     }
 }
