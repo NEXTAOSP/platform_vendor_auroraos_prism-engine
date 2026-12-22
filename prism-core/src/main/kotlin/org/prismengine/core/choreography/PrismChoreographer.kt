@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -162,6 +163,9 @@ class PrismChoreographerState(
     private val activeEnters = HashMap<String, ActiveUnmatchedFlight>() // keyed by element.id
     internal val activeExits = ArrayList<ActiveUnmatchedFlight>()
     internal val activeGhostMorphs = ArrayList<ActiveMorphFlight>()
+    internal val activeMorphFlights: Collection<ActiveMorphFlight> get() = activeMorphs.values
+    internal var slowMotionScale: Float = 1f
+    internal var showAnchorWireframes: Boolean = false
 
     private var activeTargetPageId: String? = null
     private var animationJob: Job? = null
@@ -374,12 +378,12 @@ class PrismChoreographerState(
 
     private suspend fun runSpringLoop(durationScale: Float) {
         var lastNanos = 0L
-        val timeMultiplier = (1f / durationScale.coerceIn(0.15f, 5f))
         while (true) {
             val done = withFrameNanos { nowNanos ->
                 val rawDt = if (lastNanos == 0L) 1f / 120f else (nowNanos - lastNanos) / 1_000_000_000f
                 lastNanos = nowNanos
-                val dtSec = (rawDt * timeMultiplier).coerceIn(1f / 240f, 0.05f)
+                val effectiveScale = (durationScale * slowMotionScale.coerceIn(0.25f, 8f)).coerceIn(0.10f, 20f)
+                val dtSec = (rawDt / effectiveScale).coerceIn(1f / 240f, 0.05f)
 
                 var allSettled = true
                 for (flight in activeMorphs.values) {
@@ -457,7 +461,7 @@ class PrismChoreographerState(
     }
 
     internal val hasActiveOverlayWork: Boolean
-        get() = activeGhostMorphs.isNotEmpty() || activeExits.isNotEmpty()
+        get() = activeGhostMorphs.isNotEmpty() || activeExits.isNotEmpty() || (showAnchorWireframes && activeMorphs.isNotEmpty())
 
     fun cancelAll() {
         animationJob?.cancel()
@@ -488,7 +492,11 @@ fun PrismChoreographyHost(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val overrideRecipe = LocalPrismChoreographyOverride.current
-    val effectiveRecipe = overrideRecipe ?: recipe
+    val labConfig = PrismChoreographyLab.config
+    val baseRecipe = overrideRecipe ?: recipe
+    val effectiveRecipe = remember(baseRecipe, labConfig) {
+        labConfig.applyTo(baseRecipe)
+    }
     val context = LocalContext.current
     val density = LocalDensity.current.density
 
@@ -499,7 +507,9 @@ fun PrismChoreographyHost(
             animatorScaleProvider = { readSystemAnimatorDurationScale(context) },
         )
     }
-    LaunchedEffect(effectiveRecipe) {
+    LaunchedEffect(effectiveRecipe, labConfig) {
+        choreographer.slowMotionScale = labConfig.effectiveSlowMotionScale
+        choreographer.showAnchorWireframes = labConfig.effectiveShowWireframes
         choreographer.updateRecipe(effectiveRecipe)
     }
     DisposableEffect(choreographer) {
@@ -697,6 +707,46 @@ private fun PrismChoreographyOverlay(
                     size = rect.size,
                     cornerRadius = CornerRadius(r, r),
                     style = Stroke(width = 1.dp.toPx()),
+                )
+            }
+        }
+
+        // 3. Choreography Lab debug wireframes: source (cyan), target (lime), live (magenta), arc line.
+        if (choreographer.showAnchorWireframes) {
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 6.dp.toPx()), 0f)
+            val strokeThin = Stroke(width = 1.5.dp.toPx(), pathEffect = dashEffect)
+            val strokeLive = Stroke(width = 2.dp.toPx())
+            for (flight in choreographer.activeMorphFlights) {
+                val src = flight.pair.from.bounds
+                val dst = flight.pair.to.bounds
+                val live = flight.currentRect(flight.liveArcOffset())
+                val r = flight.corner.value.coerceAtLeast(0f)
+                drawRoundRect(
+                    color = Color(0xDD00E5FF),
+                    topLeft = src.topLeft,
+                    size = src.size,
+                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                    style = strokeThin,
+                )
+                drawRoundRect(
+                    color = Color(0xDD76FF03),
+                    topLeft = dst.topLeft,
+                    size = dst.size,
+                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                    style = strokeThin,
+                )
+                drawLine(
+                    color = Color(0xCCFFD740),
+                    start = src.center,
+                    end = dst.center,
+                    strokeWidth = 1.5.dp.toPx(),
+                )
+                drawRoundRect(
+                    color = Color(0xEEFF4081),
+                    topLeft = live.topLeft,
+                    size = live.size,
+                    cornerRadius = CornerRadius(r, r),
+                    style = strokeLive,
                 )
             }
         }
